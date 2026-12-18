@@ -4,10 +4,10 @@ import cam72cam.immersiverailroading.Config;
 import cam72cam.immersiverailroading.IRItems;
 import cam72cam.immersiverailroading.entity.Locomotive;
 import cam72cam.immersiverailroading.items.ItemRadioCtrlCard;
-import cam72cam.immersiverailroading.library.Augment;
 import cam72cam.immersiverailroading.thirdparty.CommonAPI;
-import cam72cam.immersiverailroading.tile.TileRailBase;
-import cam72cam.mod.math.Vec3i;
+import cam72cam.mod.ModCore;
+import cam72cam.mod.entity.EntityPool;
+import cam72cam.mod.entity.ModdedEntity;
 import li.cil.oc.api.Network;
 import li.cil.oc.api.driver.DriverItem;
 import li.cil.oc.api.driver.item.Slot;
@@ -22,7 +22,9 @@ import li.cil.oc.api.prefab.AbstractManagedEnvironment;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.World;
+import net.minecraft.world.WorldServer;
+
+import java.util.UUID;
 
 public class RadioCtrlCardDriver implements DriverItem {
 
@@ -36,7 +38,6 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 	@Override
 	public ManagedEnvironment createEnvironment(ItemStack stack, EnvironmentHost host) {
-		World hostWorld = host.world();
 		if (stack == null || stack.getItem() != IRItems.ITEM_RADIO_CONTROL_CARD.internal) {
 			return null;
 		}
@@ -46,13 +47,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 			return null;
 		}
 
-		cam72cam.mod.world.World world = cam72cam.mod.world.World.get(hostWorld);
-		Locomotive found = world.getEntity(data.linked, Locomotive.class);
-		if (found == null) {
-			return null;
-		}
-
-		return new RadioCtrlCardManager(found, host.xPosition(), host.yPosition(), host.zPosition());
+		// OC may create the component before the vehicle save has been restored.
+		return new RadioCtrlCardManager(host, data.linked);
 	}
 
 	@Override
@@ -72,13 +68,14 @@ public class RadioCtrlCardDriver implements DriverItem {
 	}
 
 	public class RadioCtrlCardManager extends AbstractManagedEnvironment {
-		protected Vec3d cardPosition;
-		protected CommonAPI api;
-		protected ComponentConnector node;
+		private final EnvironmentHost host;
+		private final UUID linked;
+		private final ComponentConnector node;
+		private String lastFailure;
 
-		public RadioCtrlCardManager(Locomotive loco, double x, double y, double z) {
-			cardPosition = new Vec3d(x, y, z);
-			api = new CommonAPI(loco);
+		public RadioCtrlCardManager(EnvironmentHost host, UUID linked) {
+			this.host = host;
+			this.linked = linked;
 			node = Network.newNode(this, Visibility.Network).withComponent("ir_remote_control", Visibility.Network).withConnector().create();
 			setNode(node);
 		}
@@ -95,7 +92,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():table -- returns an info dump about the current car")
 		public Object[] info(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				return new Object[] {
 						api.info()
 				};
@@ -105,7 +103,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():table -- returns an info dump about the current consist")
 		public Object[] consist(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				return new Object[] {
 						api.consist(true)
 				};
@@ -115,7 +114,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():table -- gets the stock's tag")
 		public Object[] getTag(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				return new Object[] { api.getTag() };
 			}
 			return null;
@@ -123,7 +123,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():table -- sets the stock's tag")
 		public Object[] setTag(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setTag(arguments.checkString(0));
 			}
 			return null;
@@ -131,32 +132,53 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function(double) -- sets the locomotive throttle")
 		public Object[] setThrottle(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setThrottle(arguments.checkDouble(0));
 			}
 			return null;
 		}
 		@Callback(doc = "function(double) -- sets the locomotive reverser")
 		public Object[] setReverser(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setReverser(arguments.checkDouble(0));
 			}
 			return null;
 		}
 
-		private boolean radioDrain()
-		{
-			if(api == null) {
-				return false;
+		// Match Simulation's pool-first identity, without searching other dimensions or old saves.
+		private CommonAPI connect() {
+			if (!(host.world() instanceof WorldServer server)) return null;
+			cam72cam.mod.world.World world = cam72cam.mod.world.World.get(server);
+			if (world == null || world.internal != server) return null;
+			ModdedEntity pooled = Config.ConfigDebug.enableEntityPool ? EntityPool.get(world).getEntity(linked) : null;
+			net.minecraft.entity.Entity entity = pooled != null ? pooled : server.getEntityFromUuid(linked);
+			if (!(entity instanceof ModdedEntity stock) || stock.world != server || stock.isDead
+					|| !(stock.getSelf() instanceof Locomotive loco)) {
+				return unavailable("missing", server, -1);
 			}
-			double distance = api.getPosition().distanceTo(cardPosition);
-			if( distance > Config.ConfigBalance.RadioRange) {
-				return false;
+
+			CommonAPI api = new CommonAPI(loco);
+			double distance = api.getPosition().distanceTo(new Vec3d(host.xPosition(), host.yPosition(), host.zPosition()));
+			if (distance > Config.ConfigBalance.RadioRange) return unavailable("range", server, distance);
+			if (!node.tryChangeBuffer(-Config.ConfigBalance.RadioCostPerMetre * distance)) {
+				return unavailable("power", server, distance);
 			}
-			if(node.tryChangeBuffer(-Config.ConfigBalance.RadioCostPerMetre * distance)) {
-				return true;
+			if (lastFailure != null) {
+				ModCore.debug("[RadioCard] reconnected uuid=%s dim=%d pooled=%s", linked, world.getId(), pooled != null);
+				lastFailure = null;
 			}
-			return false;
+			return api;
+		}
+
+		private CommonAPI unavailable(String reason, WorldServer server, double distance) {
+			if (!reason.equals(lastFailure)) {
+				ModCore.debug("[RadioCard] %s uuid=%s dim=%d distance=%.1f range=%d", reason, linked,
+						server.provider.getDimension(), distance, Config.ConfigBalance.RadioRange);
+				lastFailure = reason;
+			}
+			return null;
 		}
 
 		@Callback(doc = "function(double) -- sets the train brake")
@@ -165,14 +187,16 @@ public class RadioCtrlCardDriver implements DriverItem {
 		}
 		@Callback(doc = "function(double) -- sets the train brake")
 		public Object[] setTrainBrake(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setTrainBrake(arguments.checkDouble(0));
 			}
 			return null;
 		}
 		@Callback(doc = "function(double) -- sets the independent brake")
 		public Object[] setIndependentBrake(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setIndependentBrake(arguments.checkDouble(0));
 			}
 			return null;
@@ -180,14 +204,16 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function() -- fires the locomotive horn")
 		public Object[] horn(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setHorn(arguments.optInteger(0, 40));
 			}
 			return null;
 		}
 		@Callback(doc = "function() -- sets the locomotive bell")
 		public Object[] bell(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setBell(arguments.optInteger(0, 40));
 			}
 			return null;
@@ -195,7 +221,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():array -- returns the XYZ position of the locomotive")
 		public Object[] getPos(Context context, Arguments args) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				Vec3d pos = api.getPosition();
 				return new Object[] { pos.x, pos.y, pos.z };
 			}
@@ -204,7 +231,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function():araray -- returns the UUID of the bound loco")
 		public Object[] getLinkUUID(Context context, Arguments args) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				return new Object[] { api.getUniqueID() };
 			}
 			return new Object[] { null };
@@ -212,7 +240,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
         @Callback(doc = "function():boolean or nil -- gets the ignition state of bound diesel locomotive")
         public Object[] getIgnition(Context context, Arguments arguments) {
-            if (radioDrain()) {
+            CommonAPI api = connect();
+            if (api != null) {
                 return new Object[]{api.getIgnition()};
             }
             return null;
@@ -220,7 +249,8 @@ public class RadioCtrlCardDriver implements DriverItem {
 
 		@Callback(doc = "function(boolean: on) -- sets the ignition of the bound diesel locomotive")
 		public Object[] setIgnition(Context context, Arguments arguments) {
-			if (radioDrain()) {
+			CommonAPI api = connect();
+			if (api != null) {
 				api.setIgnition(arguments.checkBoolean(0));
 			}
 			return null;
