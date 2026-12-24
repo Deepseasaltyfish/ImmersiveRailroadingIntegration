@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "cam72cam.immersiverailroading.thirdparty.simurail.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["PhysicsBogeyAxleMixin", "RailCollisionMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
