@@ -29,6 +29,10 @@ public class CompatLoader {
 			case INITIALIZE:
 				break;
 			case SETUP:
+				// This experimental source set is only compiled when the local SimuRail jars are supplied.
+				if (CompatLoader.class.getResource("simurail/SimurailCompat.class") != null) {
+					invokeStatic("simurail", "cam72cam.immersiverailroading.thirdparty.simurail.SimurailCompat", "init");
+				}
 				invokeStatic("immersiveengineering", "cam72cam.immersiverailroading.thirdparty.ImmersiveEngineering", "init");
 				invokeStatic("computercraft", "cam72cam.immersiverailroading.thirdparty.ComputerCraft", "init");
 				invokeStatic("opencomputers", "cam72cam.immersiverailroading.thirdparty.opencomputers.Compat", "init");
