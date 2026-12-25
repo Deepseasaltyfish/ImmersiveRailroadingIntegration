@@ -38,9 +38,11 @@ public final class RailCollision {
         var system = SubLevelPhysicsSystem.currentlySteppingSystem;
         if (system == null) return CollisionResult.NONE;
         var level = system.getLevel();
-        if (!level.getServer().isSameThread() || Sable.HELPER.getContaining(level, rail) != null) return CollisionResult.NONE;
+        if (!level.getServer().isSameThread()) return CollisionResult.NONE;
+        var platform = (ServerSubLevel) Sable.HELPER.getContaining(level, rail);
+        if (platform != null && platform.isRemoved()) return CollisionResult.NONE;
         var body = other == null ? null : Sable.HELPER.getContaining(level, other);
-        boolean guided = body instanceof ServerSubLevel vehicle && guided(vehicle);
+        boolean guided = body instanceof ServerSubLevel vehicle && vehicle != platform && guided(vehicle, platform);
         boolean discard = guided && "filter".equals(MODE);
         if (discard) skipped++; else kept++;
         long now = System.nanoTime();
@@ -54,15 +56,15 @@ public final class RailCollision {
         return discard ? IGNORE : CollisionResult.NONE;
     }
 
-    private static boolean guided(ServerSubLevel vehicle) {
+    private static boolean guided(ServerSubLevel vehicle, ServerSubLevel platform) {
         for (var actor : vehicle.getPlot().getBlockEntityActors()) {
             if (actor instanceof PhysicsBogeyBlockEntity bogey && bogey.getOptions().enabled
-                    && (onRail(bogey.getAxle(true)) || onRail(bogey.getAxle(false)))) return true;
+                    && (onRail(bogey.getAxle(true), platform) || onRail(bogey.getAxle(false), platform))) return true;
         }
         return false;
     }
 
-    private static boolean onRail(Object axle) {
-        return axle instanceof IRTrackContact contact && contact.ir$onRail();
+    private static boolean onRail(Object axle, ServerSubLevel platform) {
+        return axle instanceof IRTrackContact contact && contact.ir$onRail(platform);
     }
 }

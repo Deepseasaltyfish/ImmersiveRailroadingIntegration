@@ -24,7 +24,7 @@ public final class AxleMonitor {
         return peak >= 0.5 && magnitude < peak * 0.4;
     }
 
-    public void observe(TrackSegment segment, Frame3d axle, Frame3d track, double speed, double dt,
+    public void observe(TrackSegment segment, Frame3d axle, Frame3d local, Frame3d track, double speed, double dt,
                         Vector3d brakeImpulse, BlockPos bogey, boolean front) {
         cooldown -= dt;
         if (!SimurailCompat.isIR(segment)) {
@@ -39,12 +39,17 @@ public final class AxleMonitor {
         }
         double cosine = sample < 0 ? 1 : direction.dot(track.direction);
         boolean drop = slowing(speed, dt);
-        int index = ((SimurailCompat.SampleLocation) segment.edgeStart()).cursor.index();
+        var location = (SimurailCompat.SampleLocation) segment.edgeStart();
+        int index = location.cursor.index();
+        if (sample < 0 && location.platform != null && cooldown <= 0) {
+            LOG.info("[IR-SimuRail] platform={} bogey={} front={} world={} local={} sample={}",
+                    location.platform.getUniqueId(), bogey, front, axle.position, local.position, index);
+        }
         if ((drop || cosine < 0.985) && cooldown <= 0) {
             LOG.info("[IR-SimuRail] {} bogey={} front={} pos={} sample={}->{} peak={} speed={} tangentCos={} "
                             + "vertical={} lateral={} priorBrakeImpulse={}",
                     drop ? "slowdown" : "turn", bogey, front, axle.position, sample, index, peak, speed, cosine,
-                    segment.verticalDistance(axle.position), segment.lateralDistance(axle.position), brakeImpulse.length());
+                    segment.verticalDistance(local.position), segment.lateralDistance(local.position), brakeImpulse.length());
             cooldown = 1;
         }
         direction.set(track.direction);

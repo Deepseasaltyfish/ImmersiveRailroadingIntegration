@@ -28,6 +28,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class PhysicsBogeyAxleMixin implements IRTrackContact {
     @Shadow protected TrackSegment trackSegment;
     @Shadow protected double trackRecheckTime;
+    @Shadow protected ServerSubLevel trackSubLevel;
+    @Shadow @Final protected Frame3d trackAxleFrame;
     @Shadow @Final protected Frame3d globalAxleFrame;
     @Shadow @Final protected PhysicsBogeyBlockEntity bogey;
 
@@ -40,15 +42,15 @@ abstract class PhysicsBogeyAxleMixin implements IRTrackContact {
     @Inject(method = "updateTrack", at = @At("RETURN"))
     private void ir$observe(ServerSubLevel vehicle, double dt, CallbackInfo ci) {
         if (ir$monitor == null) {
-            if (!ir$onRail()) return;
+            if (!SimurailCompat.isIR(trackSegment)) return;
             ir$monitor = new AxleMonitor();
         }
-        ir$monitor.observe(trackSegment, globalAxleFrame, trackFrame, speed, dt, queuedBrakeForce, bogey.getBlockPos(), logicalFront);
+        ir$monitor.observe(trackSegment, globalAxleFrame, trackAxleFrame, trackFrame, speed, dt, queuedBrakeForce, bogey.getBlockPos(), logicalFront);
     }
 
     @Override
-    public boolean ir$onRail() {
-        return SimurailCompat.isIR(trackSegment);
+    public boolean ir$onRail(ServerSubLevel platform) {
+        return SimurailCompat.onRail(trackSegment, platform);
     }
 
     // SimuRail's first null checks. Keep the native reset and y_fixed/z_fixed save paths intact.
@@ -64,7 +66,7 @@ abstract class PhysicsBogeyAxleMixin implements IRTrackContact {
     private boolean ir$follow(TrackSegment current, Vector3dc pos, Vector3dc up, boolean inverted,
             Operation<Boolean> original, @Local(argsOnly = true) ServerSubLevel vehicle) {
         if (!SimurailCompat.isIR(current)) return original.call(current, pos, up, inverted);
-        trackSegment = SimurailCompat.follow(current, vehicle, globalAxleFrame, inverted, bogey.getOptions().type);
+        trackSegment = SimurailCompat.follow(current, vehicle, trackSubLevel, trackAxleFrame, inverted, bogey.getOptions().type);
         // Consume this step even on loss: let native joint removal run before a fresh acquisition.
         if (trackSegment == null) {
             trackRecheckTime = Math.max(1e-6, SimurailConfig.server().physics.axleTrackCheckTime.get());
