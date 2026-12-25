@@ -17,6 +17,7 @@ import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import com.simibubi.create.content.trains.track.TrackMaterial;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import it.unimi.dsi.fastutil.objects.ObjectDoublePair;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -34,7 +35,7 @@ public final class SimurailCompat {
         if (!TrackSegmentHelper.SEGMENT_FINDERS.contains(FINDER)) {
             TrackSegmentHelper.SEGMENT_FINDERS.add(FINDER);
             RailCollision.init();
-            ImmersiveRailroading.info("Registered experimental SimuRail finder for standard IR track (topology)");
+            ImmersiveRailroading.info("Registered experimental SimuRail finder for standard IR track (tables)");
         }
     }
 
@@ -63,7 +64,7 @@ public final class SimurailCompat {
         RailSpan.Match best = null;
         for (Vec3i parent : parents) {
             TrackMultiGeometrySegment block = data.getTrackBlockLoaded(parent);
-            if (block == null || block.type.isTable() || block.type == TrackItems.CROSSING) continue;
+            if (block == null || block.type == TrackItems.CROSSING) continue;
             // A parked train may be on a trailing branch after the switch was thrown. In a geometric
             // tie, visit the selected path first. Once attached, only the incoming edge decides.
             int selected = block.type.isSwitch() ? OffWorldMovementTrack.selectedPath(block.getSwitchStateEnum()) : 0;
@@ -101,7 +102,22 @@ public final class SimurailCompat {
         World world = World.get(level);
         WorldData data = WorldData.get(world);
         SampleLocation start = (SampleLocation) current.edgeStart();
-        if (data == null || !start.cursor.span().live(data)) return null;
+        if (data == null) return null;
+        RailSpan span = start.cursor.span();
+        boolean rebuilt = !span.live(data);
+        if (rebuilt || span.motion() != null) {
+            var physics = SubLevelPhysicsSystem.require(level);
+            double fraction = physics.getPartialPhysicsTick();
+            RailSpan updated = rebuilt ? span.refreshTable(data, fraction) : span.substep(fraction);
+            if (updated == null) return null;
+            // A stationary bogey must also see the new constraint frame, even inside the old chord.
+            var hit = start.cursor.onTable(updated, axle.position, axle.direction, axle.vertical, inverted,
+                    (edge, towardTo, motion) -> RailSpan.resolve(data,
+                            OffWorldMovementTrack.nextLoadedEdge(world, edge, towardTo, motion)));
+            if (hit == null) return null;
+            if (rebuilt) physics.getPipeline().wakeUp(vehicle);
+            return segment(level, hit);
+        }
         if (current.inProjectionRange(axle.position, axle.vertical)) {
             return current.inLineRange(axle.position, axle.vertical, inverted) ? current : null;
         }

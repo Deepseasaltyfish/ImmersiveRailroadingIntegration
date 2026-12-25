@@ -10,7 +10,12 @@ import org.joml.Vector3dc;
 import java.util.List;
 
 /** A view of a directed IR edge, not a second graph. An axle retains only its current span and sample. */
-record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> points, Vec3d offset, int first, int last) {
+record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> points, Vec3d offset,
+                int first, int last, TableMotion motion) {
+    RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> points, Vec3d offset, int first, int last) {
+        this(edge, from, to, points, offset, first, last, null);
+    }
+
     static RailSpan resolve(WorldData data, TrackEdge edge) {
         if (edge == null) return null;
         TrackNode from = data.getTrackNode(edge.from), to = data.getTrackNode(edge.to);
@@ -28,7 +33,7 @@ record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> point
         if (node == null) return false;
         var path = node.trackSingleGeometrySegment;
         var block = data.getTrackBlockLoaded(path.parentAbsPos);
-        return block != null && !block.type.isTable() && block.type != TrackItems.CROSSING
+        return block != null && block.type != TrackItems.CROSSING
                 && path.gauge.value() == Gauge.STANDARD && node.index >= 0 && node.index < path.pointsCache.size();
     }
 
@@ -36,6 +41,50 @@ record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> point
         return data.getTrackNode(edge.from) == from && data.getTrackNode(edge.to) == to
                 && data.getTrackEdges().contains(edge)
                 && (edge.edgeType == TrackEdge.EdgeType.GAP || points == from.trackSingleGeometrySegment.pointsCache);
+    }
+
+    // WorldData.updateTablePos keeps the path objects, but replaces nodes, edges and the sample list.
+    // A rebuild at the same coordinates (new path object) must instead invalidate the contact.
+    RailSpan refreshTable(WorldData data, double fraction) {
+        if (!table(data, from) && !table(data, to)) return null;
+        TrackEdge replacement = null;
+        if (edge.edgeType == TrackEdge.EdgeType.NORMAL && points.size() != from.trackSingleGeometrySegment.pointsCache.size()) {
+            // If rounding changed the sample count the old last node ID is no longer the endpoint.
+            replacement = OffWorldMovementTrack.loadedPathEdge(data, from.trackSingleGeometrySegment);
+        } else {
+            for (var candidate : data.getOutgoingTrackEdges(edge.from)) {
+                if (edge.equals(candidate)) {
+                    replacement = candidate;
+                    break;
+                }
+            }
+        }
+        RailSpan target = resolve(data, replacement);
+        if (target == null || target.from.trackSingleGeometrySegment != from.trackSingleGeometrySegment
+                || target.to.trackSingleGeometrySegment != to.trackSingleGeometrySegment) return null;
+        return target.movingFrom(points, offset, fraction);
+    }
+
+    private static boolean table(WorldData data, TrackNode node) {
+        var parent = data.getTrackBlockLoaded(node.trackSingleGeometrySegment.parentAbsPos);
+        return parent != null && parent.type.isTable();
+    }
+
+    RailSpan movingFrom(List<VecYPR> oldPoints, Vec3d oldOffset, double fraction) {
+        TableMotion step = fraction >= 1 ? null : new TableMotion(oldPoints, oldOffset, fraction);
+        return new RailSpan(edge, from, to, points, offset, first, last, step);
+    }
+
+    RailSpan substep(double fraction) {
+        // Discard the previous list on the last substep. Never chain snapshots across ticks.
+        return movingFrom(motion.points(), motion.offset(), fraction);
+    }
+
+    private SampleContact.Chord chord(int i) {
+        VecYPR a = points.get(i), b = points.get(i + 1);
+        if (edge.edgeType == TrackEdge.EdgeType.GAP && a.distanceTo(b) < TrackNode.GAP_MIN_DIST) return null;
+        var target = SampleContact.chord(a, b, offset);
+        return motion == null || target == null ? target : motion.blend(target, i, points.size());
     }
 
     Match closest(Vector3dc pos, Vector3dc dir, Vector3dc up, boolean inverted, Match best) {
@@ -49,6 +98,23 @@ record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> point
     }
 
     record Cursor(RailSpan span, int index) {
+        /** Reproject on the same moving deck, not on a nearby approach or another track. */
+        Match onTable(RailSpan updated, Vector3dc pos, Vector3dc dir, Vector3dc up, boolean inverted, Next next) {
+            int i = index;
+            if (span.points.size() != updated.points.size()) {
+                i = (int) ((index + 0.5) * (updated.points.size() - 1) / (span.points.size() - 1));
+            }
+            var chord = updated.chord(i);
+            if (chord == null) return null;
+            SampleContact hit = chord.match(i, pos, dir, up, inverted);
+            if (hit != null) return new Match(updated, hit);
+            double t = SampleContact.projection(chord.start(), chord.delta(), chord.basis().vertical, pos, up);
+            if (!Double.isFinite(t) || (t >= 0 && t <= 1)) return null;
+            Vector3dc tangent = chord.basis().direction;
+            Vec3d heading = new Vec3d(tangent.x(), tangent.y(), tangent.z()).scale(t > 1 ? 1 : -1);
+            return new Cursor(updated, i).advance(t > 1, heading, pos, dir, up, inverted, next);
+        }
+
         /** Walk only the contiguous samples on the chosen route. No parent scan, including at a turnout. */
         Match advance(boolean increasing, Vec3d heading, Vector3dc pos, Vector3dc dir, Vector3dc up,
                       boolean inverted, Next next) {
@@ -64,19 +130,15 @@ record RailSpan(TrackEdge edge, TrackNode from, TrackNode to, List<VecYPR> point
                     step = Integer.compare(current.last, current.first);
                     i = step > 0 ? current.first : current.first - 1;
                 }
-                VecYPR a = current.points.get(i), b = current.points.get(i + 1);
-                // A tie connects nodes, but is not itself a physical contact.
-                if (current.edge.edgeType != TrackEdge.EdgeType.GAP || a.distanceTo(b) >= TrackNode.GAP_MIN_DIST) {
-                    var chord = SampleContact.chord(a, b, current.offset);
-                    if (chord != null) {
-                        SampleContact hit = chord.match(i, pos, dir, up, inverted);
-                        if (hit != null) return new Match(current, hit);
-                        // Skip only chords already passed. A lateral miss is not a reason to hunt ahead.
-                        double t = SampleContact.projection(chord.start(), chord.delta(), chord.basis().vertical, pos, up);
-                        if (!Double.isFinite(t) || (step > 0 ? t <= 1 : t >= 0)) return null;
-                        Vector3dc tangent = chord.basis().direction;
-                        heading = new Vec3d(tangent.x(), tangent.y(), tangent.z()).scale(step);
-                    }
+                var chord = current.chord(i);
+                if (chord != null) {
+                    SampleContact hit = chord.match(i, pos, dir, up, inverted);
+                    if (hit != null) return new Match(current, hit);
+                    // Skip only chords already passed. A lateral miss is not a reason to hunt ahead.
+                    double t = SampleContact.projection(chord.start(), chord.delta(), chord.basis().vertical, pos, up);
+                    if (!Double.isFinite(t) || (step > 0 ? t <= 1 : t >= 0)) return null;
+                    Vector3dc tangent = chord.basis().direction;
+                    heading = new Vec3d(tangent.x(), tangent.y(), tangent.z()).scale(step);
                 }
                 i += step;
             }

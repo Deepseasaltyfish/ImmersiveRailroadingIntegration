@@ -38,10 +38,14 @@ record SampleContact(int index, Vector3dc start, Vector3dc end, Vector3dc normal
         if (a.distanceTo(b) < 1e-6) return null;
         Vec3d na = a.toMatrix3().up(), nb = b.toMatrix3().up();
         Vector3d start = base(a, offset, na), end = base(b, offset, nb);
+        Vec3d normal = na.add(nb);
+        return chord(start, end, new Vector3d(normal.x, normal.y, normal.z));
+    }
+
+    static Chord chord(Vector3dc start, Vector3dc end, Vector3dc normal) {
         Vector3d delta = end.sub(start, new Vector3d());
         if (!(delta.lengthSquared() > 1e-12)) return null;
-        Vec3d normal = na.add(nb);
-        var basis = new Basis3d().orthogonalized(delta, new Vector3d(normal.x, normal.y, normal.z));
+        var basis = new Basis3d().orthogonalized(delta, normal);
         return basis.vertical.isFinite() ? new Chord(start, end, delta, basis) : null;
     }
 
@@ -62,7 +66,7 @@ record SampleContact(int index, Vector3dc start, Vector3dc end, Vector3dc normal
         return SimurailMath.projectTLinePoint(start, delta, new Vector3d(pos).fma(distance, up));
     }
 
-    private static Vector3d base(VecYPR p, Vec3d offset, Vec3d n) {
+    static Vector3d base(VecYPR p, Vec3d offset, Vec3d n) {
         return new Vector3d(p.x + offset.x - HEIGHT * n.x, p.y + offset.y - HEIGHT * n.y, p.z + offset.z - HEIGHT * n.z);
     }
 }
