@@ -1,0 +1,12 @@
+{
+  "replace": false,
+  "values": [
+    "immersiverailroading:carfreight",
+    "immersiverailroading:carpassenger",
+    "immersiverailroading:cartank",
+    "immersiverailroading:handcar",
+    "immersiverailroading:locomotivediesel",
+    "immersiverailroading:locomotivesteam",
+    "immersiverailroading:tender"
+  ]
+}

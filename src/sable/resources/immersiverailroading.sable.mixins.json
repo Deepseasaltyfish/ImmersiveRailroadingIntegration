@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "cam72cam.immersiverailroading.thirdparty.sable.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["StockPoolMixin", "StockSimulationMixin", "StockPacketMixin", "SwitchAssemblyMixin",
+             "StockPassengerMixin", "StockSeatMixin", "StockSeatRetentionMixin", "StockRemountMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
